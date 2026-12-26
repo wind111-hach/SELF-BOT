@@ -21,10 +21,28 @@ if (!TOKEN || !GUILD_ID || !CHANNEL_ID) {
 
 const client = new Client();
 let connecting = false;
+let retryTimer = null;
+
+// retry wa7ed f kol merra, bach ma ytrakmouch
+function retry(delay) {
+  if (retryTimer) return;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    connect();
+  }, delay);
+}
+
+// destroy() kay-throw ila kant l connection deja destroyed
+function destroy(connection) {
+  if (connection && connection.state.status !== VoiceConnectionStatus.Destroyed) {
+    connection.destroy();
+  }
+}
 
 async function connect() {
   if (connecting) return;
   connecting = true;
+  let connection;
   try {
     const guild = client.guilds.cache.get(GUILD_ID);
     if (!guild) {
@@ -32,10 +50,9 @@ async function connect() {
       return;
     }
 
-    const old = getVoiceConnection(GUILD_ID);
-    if (old) old.destroy();
+    destroy(getVoiceConnection(GUILD_ID));
 
-    const connection = joinVoiceChannel({
+    connection = joinVoiceChannel({
       channelId: CHANNEL_ID,
       guildId: guild.id,
       adapterCreator: guild.voiceAdapterCreator,
@@ -43,17 +60,19 @@ async function connect() {
       selfDeaf: false,
     });
 
-    connection.on(VoiceConnectionStatus.Disconnected, async () => {
+    const current = connection;
+    connection.on(VoiceConnectionStatus.Disconnected, async (oldState, newState) => {
+      console.log(`Disconnected (reason: ${newState.reason}, code: ${newState.closeCode ?? '-'})`);
       try {
         // ila kan ghir reconnect 3adi, ntsnaw chwiya
         await Promise.race([
-          entersState(connection, VoiceConnectionStatus.Signalling, 5000),
-          entersState(connection, VoiceConnectionStatus.Connecting, 5000),
+          entersState(current, VoiceConnectionStatus.Signalling, 5000),
+          entersState(current, VoiceConnectionStatus.Connecting, 5000),
         ]);
       } catch {
         console.log('Tfasal men VC, ghadi n3awd nconnecti...');
-        connection.destroy();
-        setTimeout(connect, 5000);
+        destroy(current);
+        retry(5000);
       }
     });
 
@@ -61,7 +80,8 @@ async function connect() {
     console.log('Connected l VC');
   } catch (err) {
     console.error('Error f connect():', err.message);
-    setTimeout(connect, 15000);
+    destroy(connection);
+    retry(15000);
   } finally {
     connecting = false;
   }
@@ -80,4 +100,7 @@ client.on('ready', () => {
 client.on('error', (e) => console.error('Client error:', e.message));
 process.on('unhandledRejection', (e) => console.error('Unhandled:', e));
 
-client.login(TOKEN);
+client.login(TOKEN).catch((err) => {
+  console.error('Login failed:', err.message, '- beddel TOKEN f Variables dyal Railway.');
+  process.exit(1);
+});
